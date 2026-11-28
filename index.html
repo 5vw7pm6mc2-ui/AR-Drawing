@@ -1,0 +1,295 @@
+ 
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#17171b">
+<title>AR Drawing</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #17171b;
+  color: white;
+  font-family: -apple-system, sans-serif;
+  overflow: hidden;
+}
+#stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  background: #242429;
+}
+video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+#picture {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 65%;
+  opacity: .5;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(15px + env(safe-area-inset-top)) 18px 15px;
+  background: #17171bdd;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+h1 { font-size: 19px; margin: 0; }
+small { color: #b5b5bb; }
+#panel {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+  background: #17171bee;
+  border-radius: 24px 24px 0 0;
+}
+.buttons {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+button {
+  background: #34343c;
+  color: white;
+  border: none;
+  border-radius: 12px;
+  padding: 13px 6px;
+  font-size: 14px;
+}
+.primary {
+  background: #e8bbdc;
+  color: #27202a;
+  font-weight: bold;
+}
+input[type=range] {
+  width: 100%;
+  accent-color: #e8bbdc;
+}
+label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  margin-top: 8px;
+}
+#restore {
+  display: none;
+  position: fixed;
+  top: calc(15px + env(safe-area-inset-top));
+  right: 15px;
+}
+#hint {
+  position: absolute;
+  top: 35%;
+  width: 100%;
+  padding: 20px;
+  text-align: center;
+  color: #cfcfd5;
+  pointer-events: none;
+}
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="camera" autoplay playsinline muted></video>
+  <div id="hint">开启摄像头并导入图片<br>开始你的绘画</div>
+  <img id="picture" hidden>
+</div>
+
+<header id="header">
+  <h1>AR Drawing</h1>
+  <small>FREE · v1.0</small>
+</header>
+
+<div id="panel">
+  <label>透明度 <span id="percent">50%</span></label>
+  <input type="range" min="0" max="100" value="50"
+    oninput="picture.style.opacity=this.value/100; percent.textContent=this.value+'%'">
+
+  <label>图片大小</label>
+  <input id="zoom" type="range" min="0.2" max="5" step="0.01" value="1"
+    oninput="scale=Number(this.value); render()">
+
+  <div class="buttons">
+    <button class="primary" onclick="startCamera()">开启摄像头</button>
+    <button class="primary" onclick="file.click()">导入图片</button>
+    <button id="lock" onclick="toggleLock()">🔓 锁定</button>
+    <button onclick="angle+=90; render()">↻ 旋转</button>
+    <button onclick="flip*=-1; render()">⇆ 镜像</button>
+    <button onclick="toggleLight()">💡 补光</button>
+    <button onclick="resetImage()">重置</button>
+    <button onclick="toggleUI(true)">沉浸模式</button>
+    <button onclick="stopCamera()">关闭相机</button>
+  </div>
+</div>
+
+<button id="restore" onclick="toggleUI(false)">显示菜单</button>
+<input type="file" id="file" accept="image/*" hidden>
+
+<script>
+const $ = id => document.getElementById(id);
+const camera = $('camera');
+const picture = $('picture');
+const stage = $('stage');
+const percent = $('percent');
+const file = $('file');
+
+let stream = null;
+let imageURL = null;
+let x = 0, y = 0;
+let scale = 1, angle = 0, flip = 1;
+let locked = false, light = false;
+
+async function startCamera() {
+  try {
+    stopCamera();
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
+      },
+      audio: false
+    });
+    camera.srcObject = stream;
+    await camera.play();
+    $('hint').hidden = true;
+  } catch(e) {
+    alert('无法开启相机。请使用 HTTPS 网页，并允许 Safari 访问摄像头。');
+  }
+}
+
+function stopCamera() {
+  if(stream) {
+    stream.getTracks().forEach(t => t.stop());
+  }
+  stream = null;
+  light = false;
+  camera.srcObject = null;
+  $('hint').hidden = !picture.hidden;
+}
+
+file.addEventListener('change', () => {
+  const selected = file.files[0];
+  if(!selected) return;
+  if(imageURL) URL.revokeObjectURL(imageURL);
+  imageURL = URL.createObjectURL(selected);
+  picture.src = imageURL;
+  picture.hidden = false;
+  $('hint').hidden = true;
+  resetImage();
+  file.value = '';
+});
+
+function render() {
+  picture.style.transform =
+    `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${angle}deg) scale(${scale*flip},${scale})`;
+  $('zoom').value = scale;
+}
+
+function resetImage() {
+  x = 0; y = 0;
+  scale = 1; angle = 0; flip = 1;
+  render();
+}
+
+function toggleLock() {
+  locked = !locked;
+  $('lock').textContent =
+    locked ? '🔒 已锁定' : '🔓 锁定';
+  points.clear();
+}
+
+function toggleUI(hide) {
+  $('header').style.display = hide ? 'none' : 'flex';
+  $('panel').style.display = hide ? 'none' : 'block';
+  $('restore').style.display = hide ? 'block' : 'none';
+}
+
+async function toggleLight() {
+  try {
+    const track = stream?.getVideoTracks()[0];
+    if(!track?.getCapabilities?.().torch) {
+      alert('当前浏览器不支持手电筒控制');
+      return;
+    }
+    await track.applyConstraints({
+      advanced: [{torch: !light}]
+    });
+    light = !light;
+  } catch(e) {
+    alert('无法开启手电筒');
+  }
+}
+
+const points = new Map();
+
+function distance(a,b) {
+  return Math.hypot(b.x-a.x,b.y-a.y);
+}
+
+function direction(a,b) {
+  return Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI;
+}
+
+stage.addEventListener('pointerdown', e => {
+  if(locked || picture.hidden || points.size >= 2) return;
+  stage.setPointerCapture(e.pointerId);
+  points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+});
+
+stage.addEventListener('pointermove', e => {
+  if(locked || !points.has(e.pointerId)) return;
+  const before = [...points.values()];
+  const previous = points.get(e.pointerId);
+
+  points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const after = [...points.values()];
+
+  if(points.size === 1) {
+    x += e.clientX-previous.x;
+    y += e.clientY-previous.y;
+  } else if(points.size === 2) {
+    const d = distance(before[0],before[1]);
+    if(d > 0) {
+      scale *= distance(after[0],after[1])/d;
+      scale = Math.max(.2,Math.min(5,scale));
+    }
+    angle += direction(after[0],after[1])
+           - direction(before[0],before[1]);
+
+    x += (after[0].x+after[1].x-before[0].x-before[1].x)/2;
+    y += (after[0].y+after[1].y-before[0].y-before[1].y)/2;
+  }
+  render();
+});
+
+['pointerup','pointercancel','lostpointercapture'].forEach(event => {
+  stage.addEventListener(event,e => {
+    points.delete(e.pointerId);
+  });
+});
+
+window.addEventListener('pagehide',stopCamera);
+render();
+</script>
+</body>
+</html>
